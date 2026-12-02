@@ -19,7 +19,11 @@ class CheckRole
         string $role
     ): Response
     {
-        if ($request->user()?->role?->type !== $role) {
+        $userType = $request->user()?->role?->type;
+        if (($role==='customer')&&($userType === null)){
+            return $next($request);
+        }
+        if ($userType !== $role) {
             abort(403);
         }
         return $next($request);
