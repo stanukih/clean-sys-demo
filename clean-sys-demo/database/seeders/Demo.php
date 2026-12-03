@@ -17,6 +17,8 @@ class Demo extends Seeder
      */
     public function run(): void
     {
+        $this->call(RoleSeeder::class);
+        $this->call(OrderStatusSeeder::class);
         $adminRole = Role::firstOrCreate(['type' => 'admin']);
         $managerRole = Role::firstOrCreate(['type' => 'manager']);
         $assigneeRole = Role::firstOrCreate(['type' => 'assignee']);
