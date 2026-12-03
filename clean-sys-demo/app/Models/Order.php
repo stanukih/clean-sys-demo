@@ -26,4 +26,8 @@ class Order extends Model
     {
         return $this->belongsTo(User::class);
     }
+    public function tasks(): HasMany
+    {
+        return $this->hasMany(Task::class);
+    }
 }

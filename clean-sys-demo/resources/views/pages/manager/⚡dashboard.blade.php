@@ -2,6 +2,7 @@
 
 use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\Task;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -34,6 +35,10 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
 
     #[Validate('required|uuid|exists:order_statuses,id')]
     public string $statusId = '';
+
+    public string $assigneeId = '';
+
+    public string $taskDescription = '';
 
     public function updatedStatusFilter(): void
     {
@@ -71,12 +76,31 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
     }
 
     #[Computed]
+    public function availableStatusesForSelectedOrder(): Collection
+    {
+        $currentStatusName = $this->selectedOrder?->status?->name;
+
+        return $this->statuses->reject(function (OrderStatus $status) use ($currentStatusName): bool {
+            return $status->name === 'completed' && $currentStatusName !== 'accepted';
+        })->values();
+    }
+
+    #[Computed]
     public function customers(): Collection
     {
         return User::query()
             ->whereHas('orders', function (Builder $query): void {
                 $query->whereHas('status', fn (Builder $q) => $q->where('name', '!=', 'cancelled'));
             })
+            ->orderBy('name')
+            ->get();
+    }
+
+    #[Computed]
+    public function assignees(): Collection
+    {
+        return User::query()
+            ->whereHas('role', fn (Builder $query): Builder => $query->where('type', 'assignee'))
             ->orderBy('name')
             ->get();
     }
@@ -120,6 +144,20 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
             ->find($this->selectedOrderId);
     }
 
+    #[Computed]
+    public function selectedOrderTasks(): Collection
+    {
+        if (! $this->selectedOrder) {
+            return new Collection();
+        }
+
+        return Task::query()
+            ->with('assignee')
+            ->where('order_id', $this->selectedOrder->id)
+            ->latest()
+            ->get();
+    }
+
     public function selectOrder(string $orderId): void
     {
         $order = Order::query()
@@ -134,17 +172,18 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
         $this->price = $order->price !== null ? (string) $order->price : '';
         $this->managerDescription = (string) ($order->manager_description ?? '');
         $this->statusId = (string) $order->status_id;
+        $this->reset(['assigneeId', 'taskDescription']);
         $this->resetValidation();
 
-        unset($this->selectedOrder);
+        unset($this->selectedOrder, $this->availableStatusesForSelectedOrder, $this->selectedOrderTasks);
     }
 
     public function closeOrderPanel(): void
     {
         $this->selectedOrderId = null;
-        $this->reset(['price', 'managerDescription', 'statusId']);
+        $this->reset(['price', 'managerDescription', 'statusId', 'assigneeId', 'taskDescription']);
         $this->resetValidation();
-        unset($this->selectedOrder);
+        unset($this->selectedOrder, $this->availableStatusesForSelectedOrder, $this->selectedOrderTasks);
     }
 
     public function saveProposal(): void
@@ -156,6 +195,7 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
         $this->validate();
 
         $order = Order::query()
+            ->with('status')
             ->whereHas('status', fn (Builder $query): Builder => $query->where('name', '!=', 'cancelled'))
             ->find($this->selectedOrderId);
 
@@ -163,19 +203,70 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
             return;
         }
 
+        $targetStatus = OrderStatus::query()->find($this->statusId);
+
+        if (! $targetStatus || $targetStatus->name === 'cancelled') {
+            return;
+        }
+
+        if ($targetStatus->name === 'completed' && $order->status?->name !== 'accepted') {
+            $this->addError('statusId', 'Tila "completed" voidaan asettaa vain hyväksytylle (accepted) tilaukselle.');
+
+            return;
+        }
+
         $order->update([
             'price' => $this->price !== '' ? (float) $this->price : null,
             'manager_description' => $this->managerDescription !== '' ? $this->managerDescription : null,
-            'status_id' => $this->statusId,
+            'status_id' => $targetStatus->id,
         ]);
 
-        unset($this->orders, $this->selectedOrder);
+        unset($this->orders, $this->selectedOrder, $this->availableStatusesForSelectedOrder, $this->selectedOrderTasks);
 
         if (! $this->selectedOrder) {
             $this->closeOrderPanel();
         }
 
-        session()->flash('status', 'Tarjous ja tila tallennettu.');
+        session()->flash('status', 'Tila tallennettu.');
+    }
+
+    public function createTask(): void
+    {
+        $order = $this->selectedOrder;
+
+        if (! $order || $order->status?->name !== 'accepted') {
+            $this->addError('taskDescription', 'Työtehtäviä voi luoda vain tilauksille, joiden tila on "accepted".');
+
+            return;
+        }
+
+        $validated = $this->validate([
+            'assigneeId' => ['required', 'uuid', 'exists:users,id'],
+            'taskDescription' => ['required', 'string', 'min:3', 'max:3000'],
+        ]);
+
+        $isAssignee = User::query()
+            ->whereKey($validated['assigneeId'])
+            ->whereHas('role', fn (Builder $query): Builder => $query->where('type', 'assignee'))
+            ->exists();
+
+        if (! $isAssignee) {
+            $this->addError('assigneeId', 'Valitulla käyttäjällä ei ole suorittajan (assignee) roolia.');
+
+            return;
+        }
+
+        Task::create([
+            'order_id' => $order->id,
+            'assignee_id' => $validated['assigneeId'],
+            'description' => $validated['taskDescription'],
+            'is_completed' => false,
+        ]);
+
+        $this->reset(['assigneeId', 'taskDescription']);
+        unset($this->selectedOrderTasks);
+
+        session()->flash('status', 'Työtehtävä luotu suorittajalle.');
     }
 };
 ?>
@@ -184,7 +275,7 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
     <div class="flex items-center justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-zinc-700">
         <div>
             <flux:heading size="xl">Esimiehen tilaukset</flux:heading>
-            <flux:text>Suodata tilauksia, muokkaa hintaa, kommenttia ja tilaa.</flux:text>
+            <flux:text>Suodata tilauksia, muokkaa hintaa, kommenttia, tilaa ja työtehtäviä.</flux:text>
         </div>
 
         <flux:button variant="ghost" wire:click="resetFilters">
@@ -286,7 +377,7 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
         </div>
 
         @if ($this->selectedOrder)
-            <div class="lg:col-span-5">
+            <div class="space-y-6 lg:col-span-5">
                 <div class="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900">
                     <div class="flex items-start justify-between gap-3">
                         <div>
@@ -314,7 +405,7 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
                         <flux:field>
                             <flux:label>Tila</flux:label>
                             <flux:select wire:model="statusId">
-                                @foreach ($this->statuses as $status)
+                                @foreach ($this->availableStatusesForSelectedOrder as $status)
                                     <flux:select.option :value="$status->id">{{ $status->name }}</flux:select.option>
                                 @endforeach
                             </flux:select>
@@ -343,11 +434,71 @@ new #[Title('Esimiehen ohjauspaneeli')] class extends Component
                             </flux:button>
 
                             <flux:button type="submit" variant="primary">
-                                Tallenna tarjous
+                                Tallenna
                             </flux:button>
                         </div>
                     </form>
                 </div>
+
+                @if ($this->selectedOrder->status?->name === 'accepted')
+                    <div class="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900">
+                        <flux:heading size="lg">Työtehtävät suorittajille</flux:heading>
+
+                        <form wire:submit="createTask" class="space-y-4">
+                            <flux:field>
+                                <flux:label>Suorittaja</flux:label>
+                                <flux:select wire:model="assigneeId">
+                                    <flux:select.option value="">Valitse suorittaja</flux:select.option>
+                                    @foreach ($this->assignees as $assignee)
+                                        <flux:select.option :value="$assignee->id">{{ $assignee->name }}</flux:select.option>
+                                    @endforeach
+                                </flux:select>
+                                <flux:error name="assigneeId" />
+                            </flux:field>
+
+                            <flux:field>
+                                <flux:label>Tehtävän kuvaus</flux:label>
+                                <flux:textarea
+                                    wire:model="taskDescription"
+                                    rows="3"
+                                    placeholder="Kuvaa siivoustehtävä ja aikataulu suorittajalle..."
+                                />
+                                <flux:error name="taskDescription" />
+                            </flux:field>
+
+                            <div class="flex justify-end">
+                                <flux:button type="submit" variant="primary">
+                                    Luo työtehtävä
+                                </flux:button>
+                            </div>
+                        </form>
+
+                        @if ($this->selectedOrderTasks->isNotEmpty())
+                            <div class="space-y-2 border-t border-zinc-200 pt-4 dark:border-zinc-700">
+                                <flux:text class="text-xs font-medium uppercase tracking-wide text-zinc-500">
+                                    Luodut tehtävät
+                                </flux:text>
+
+                                @foreach ($this->selectedOrderTasks as $task)
+                                    <div
+                                        wire:key="order-task-{{ $task->id }}"
+                                        class="rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-700"
+                                    >
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="font-medium">{{ $task->assignee?->name ?? '—' }}</span>
+                                            <flux:badge size="sm" :color="$task->is_completed ? 'emerald' : 'zinc'">
+                                                {{ $task->is_completed ? 'Valmis' : 'Avoin' }}
+                                            </flux:badge>
+                                        </div>
+                                        <p class="mt-1 whitespace-pre-line text-zinc-700 dark:text-zinc-300">
+                                            {{ $task->description }}
+                                        </p>
+                                    </div>
+                                @endforeach
+                            </div>
+                        @endif
+                    </div>
+                @endif
             </div>
         @endif
     </div>
