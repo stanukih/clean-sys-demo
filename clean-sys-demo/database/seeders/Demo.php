@@ -17,6 +17,7 @@ class Demo extends Seeder
      */
     public function run(): void
     {
+        $verifiedAt = now();
         $this->call(RoleSeeder::class);
         $this->call(OrderStatusSeeder::class);
         $adminRole = Role::firstOrCreate(['type' => 'admin']);
@@ -30,6 +31,7 @@ class Demo extends Seeder
                 'name' => 'Admin',
                 'password' => $password,
                 'role_id' => $adminRole->id,
+                'email_verified_at' => $verifiedAt,
             ]
         );
 
@@ -39,6 +41,7 @@ class Demo extends Seeder
                 'name' => 'Petri Levanen',
                 'password' => $password,
                 'role_id' => $managerRole->id,
+                'email_verified_at' => $verifiedAt,
             ]
         );
 
@@ -48,6 +51,7 @@ class Demo extends Seeder
                 'name' => 'Hannu Hamalainen',
                 'password' => $password,
                 'role_id' => $assigneeRole->id,
+                'email_verified_at' => $verifiedAt,
             ]
         );
 
@@ -57,6 +61,7 @@ class Demo extends Seeder
                 'name' => 'Risto Hamalainen',
                 'password' => $password,
                 'role_id' => $assigneeRole->id,
+                'email_verified_at' => $verifiedAt,
             ]
         );
 
@@ -66,6 +71,7 @@ class Demo extends Seeder
                 'name' => 'Liisa Karhunen',
                 'password' => $password,
                 'role_id' => null,
+                'email_verified_at' => $verifiedAt,
             ]
         );
 
